@@ -68,6 +68,8 @@ const CREATE_TRANSACTION = `
   }
 `;
 
+let latestDashboardRequest = 0;
+
 async function graphql(query, variables = {}) {
   const response = await fetch("/graphql", {
     method: "POST",
@@ -97,10 +99,13 @@ function formatMoney(value) {
 }
 
 async function loadAccounts() {
+  const requestId = ++latestDashboardRequest;
   setStatus("Cargando cuentas…");
   elements.account.innerHTML = "";
+  clearDashboard();
   try {
     const data = await graphql(ACCOUNTS_QUERY);
+    if (requestId !== latestDashboardRequest) return;
     for (const account of data.accounts) {
       const option = document.createElement("option");
       option.value = account.id;
@@ -113,6 +118,7 @@ async function loadAccounts() {
     }
     await loadSeries();
   } catch (error) {
+    if (requestId !== latestDashboardRequest) return;
     setStatus(error.message, true);
     clearDashboard();
   }
@@ -120,6 +126,7 @@ async function loadAccounts() {
 
 async function loadSeries() {
   if (!elements.account.value) return;
+  const requestId = ++latestDashboardRequest;
   const requestedAccount = elements.account.value;
   const requestedFrom = elements.fromDate.value;
   const requestedTo = elements.toDate.value;
@@ -134,13 +141,11 @@ async function loadSeries() {
       delayMs,
     });
 
-    // TODO EXAMEN 4 — RESPUESTAS FUERA DE ORDEN
-    // Si una petición lenta termina después que otra más reciente, este código
-    // pinta datos obsoletos. Implementa una estrategia y explica en README.md
-    // por qué elegiste AbortController, un número de secuencia u otra opción.
+    if (requestId !== latestDashboardRequest) return;
     renderSeries(data.accountFinancialSeries);
     setStatus(`Actualizado: ${data.accountFinancialSeries.accountName}.`);
   } catch (error) {
+    if (requestId !== latestDashboardRequest) return;
     setStatus(error.message, true);
     clearDashboard();
   }
@@ -156,6 +161,7 @@ function clearDashboard() {
     element.textContent = "$0.00";
     element.classList.remove("negative");
   }
+  elements.periodLabel.textContent = "";
   elements.chart.innerHTML = "";
   elements.points.innerHTML = "";
 }

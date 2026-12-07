@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from threading import RLock
 
+from .errors import ValidationError
 from .models import Account, Session, Transaction, TransactionType
 
 
@@ -155,16 +156,28 @@ class Store:
         idempotency_key: str,
     ) -> Transaction:
         with self._lock:
-            # TODO EXAMEN 3 — IDEMPOTENCIA
-            # Este método ignora la llave y siempre inserta otra transacción.
-            # Debe:
-            #   1. devolver la transacción existente si llave y datos coinciden;
-            #   2. rechazar la llave si ya se usó con datos diferentes;
-            #   3. comprobar y crear dentro de esta misma sección crítica.
-            # Los datos que identifican la operación son cuenta, fecha, tipo e
-            # importe normalizado. Lanza ValidationError importada desde
-            # app.errors: un ValueError no llega al cliente. El mensaje debe
-            # contener la frase "otros datos".
+            companies_by_account = {account.id: account.company_id for account in self.accounts}
+            company_id = companies_by_account.get(account_id)
+            previous = next(
+                (
+                    item
+                    for item in self.transactions
+                    if item.idempotency_key == idempotency_key
+                    and companies_by_account.get(item.account_id) == company_id
+                ),
+                None,
+            )
+            if previous is not None:
+                previous_data = (
+                    previous.account_id,
+                    previous.transaction_date,
+                    previous.transaction_type,
+                    previous.amount,
+                )
+                if previous_data != (account_id, transaction_date, transaction_type, amount):
+                    raise ValidationError("La llave ya se usó con otros datos")
+                return replace(previous)
+
             transaction = Transaction(
                 id=f"tx-{self._next_transaction}",
                 account_id=account_id,

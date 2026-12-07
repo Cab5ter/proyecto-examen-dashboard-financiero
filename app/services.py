@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .auth import require_permission
@@ -24,15 +24,8 @@ def get_account_for_session(
 ) -> Account:
     require_permission(session, "accounts.read")
     account = store.get_account(account_id)
-    if account is None:
+    if account is None or not account.is_active or account.company_id != session.company_id:
         raise ValidationError("Cuenta no disponible")
-
-    # TODO EXAMEN 1 — AISLAMIENTO ENTRE EMPRESAS
-    # También debe rechazarse cuando:
-    #   - account.company_id no coincide con session.company_id;
-    #   - account.is_active es False.
-    # Usa exactamente ValidationError("Cuenta no disponible").
-    # No incluyas nombre, saldo, empresa ni identificadores en el mensaje.
     return account
 
 
@@ -50,31 +43,32 @@ def build_financial_series(
     account = get_account_for_session(store, session, account_id)
     transactions = store.list_transactions(account.id)
 
-    # TODO EXAMEN 2 — INVARIANTES DE LA SERIE FINANCIERA
-    # La implementación actual tiene tres defectos intencionales:
-    #   - ignora movimientos activos anteriores al período;
-    #   - incluye movimientos inactivos;
-    #   - omite los días sin movimientos.
-    # El último balance debe coincidir con:
-    # openingBalance + suma de net del período.
     opening_balance = account.opening_balance
-    by_day: dict[date, dict[str, Decimal]] = defaultdict(
-        lambda: {"income": Decimal("0.00"), "expense": Decimal("0.00")}
-    )
+    empty_totals: dict[TransactionType, Decimal] = {
+        "INCOME": Decimal("0.00"),
+        "EXPENSE": Decimal("0.00"),
+    }
+    by_day: dict[date, dict[TransactionType, Decimal]] = defaultdict(empty_totals.copy)
 
     for transaction in transactions:
-        if from_date <= transaction.transaction_date <= to_date:
-            bucket = by_day[transaction.transaction_date]
+        movement_date = transaction.transaction_date
+        if not transaction.is_active or movement_date > to_date:
+            continue
+        if movement_date < from_date:
             if transaction.transaction_type == "INCOME":
-                bucket["income"] += transaction.amount
+                opening_balance += transaction.amount
             else:
-                bucket["expense"] += transaction.amount
+                opening_balance -= transaction.amount
+        else:
+            by_day[movement_date][transaction.transaction_type] += transaction.amount
 
     balance = opening_balance
     points: list[FinancialPoint] = []
-    for current_date in sorted(by_day):
-        income = by_day[current_date]["income"]
-        expense = by_day[current_date]["expense"]
+    for offset in range((to_date - from_date).days + 1):
+        current_date = from_date + timedelta(days=offset)
+        totals = by_day.get(current_date, empty_totals)
+        income = totals["INCOME"]
+        expense = totals["EXPENSE"]
         net = income - expense
         balance += net
         points.append(
@@ -119,6 +113,8 @@ def create_transaction(
     except InvalidOperation as error:
         raise ValidationError("Importe inválido") from error
 
+    if not amount.is_finite():
+        raise ValidationError("Importe inválido")
     if amount <= 0 or amount.as_tuple().exponent < -2:
         raise ValidationError("El importe debe ser positivo y tener máximo dos decimales")
     if not idempotency_key.strip():
